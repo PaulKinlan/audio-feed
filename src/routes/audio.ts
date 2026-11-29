@@ -253,6 +253,85 @@ async function checkUserApproval(
   return null;
 }
 
+/**
+ * A valid HTTP entity-tag for a store etag (Wave M3 range hardening).
+ *
+ * R2's binding exposes `etag` UNQUOTED (its quoted form is `httpEtag`), and an unquoted value is
+ * not a valid `ETag` header (RFC 9110 §8.8.3): clients that echo it back in `If-Range` or
+ * `If-None-Match` then never match, so every resumed download restarts from byte 0. Values that
+ * are already quoted (S3, memory store, `W/"..."`) pass through unchanged.
+ */
+export function httpEtag(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const value = raw.trim();
+  if (!value) return undefined;
+  if (value.startsWith('"') || value.startsWith('W/"')) return value;
+  return `"${value.replace(/"/g, "")}"`;
+}
+
+/** Strong entity-tag comparison (RFC 9110 §8.8.3.2): weak tags never match. */
+export function strongEtagMatch(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  if (a.startsWith("W/") || b.startsWith("W/")) return false;
+  return a === b;
+}
+
+/**
+ * Whether an `If-None-Match` header matches `etag` (weak comparison, RFC 9110 §13.1.2): `*`
+ * matches any existing representation, otherwise any listed tag that is equal once `W/` is
+ * dropped from both sides.
+ */
+export function ifNoneMatchHits(header: string | null, etag: string | undefined): boolean {
+  if (!header || !etag) return false;
+  const value = header.trim();
+  if (value === "*") return true;
+  const opaque = (tag: string) => tag.trim().replace(/^W\//, "");
+  const mine = opaque(etag);
+  return value.split(",").some((tag) => opaque(tag) === mine);
+}
+
+/**
+ * Whether a `Range` request should be honoured given its `If-Range` precondition
+ * (RFC 9110 §13.1.5). No `If-Range` honours the range. An entity-tag honours it only on a STRONG
+ * match with the current tag. An HTTP-date never honours it here: the blob store exposes no
+ * `Last-Modified`, so a date cannot be proven current — and the safe answer to an unprovable
+ * validator is the whole object (200), never a slice of a possibly different file.
+ */
+export function ifRangeAllowsPartial(header: string | null, etag: string | undefined): boolean {
+  if (header === null) return true;
+  const value = header.trim();
+  if (!value.startsWith('"') && !value.startsWith("W/")) return false;
+  return strongEtagMatch(value, etag);
+}
+
+/** The 416 a podcast client gets for a syntactically valid range outside the object. */
+function rangeNotSatisfiable(req: Request, size: number): Response {
+  return new Response(null, {
+    status: 416,
+    headers: {
+      "content-range": `bytes */${size}`,
+      "accept-ranges": "bytes",
+      // A 416 describes THIS request against the current size; caching it as immutable would
+      // poison a later valid range from the same client.
+      "cache-control": "no-store",
+      ...corsHeaders(req),
+    },
+  });
+}
+
+/** 304 for a conditional GET/HEAD whose `If-None-Match` matches. Not counted as a download. */
+function notModified(req: Request, etag: string): Response {
+  return new Response(null, {
+    status: 304,
+    headers: {
+      etag,
+      "accept-ranges": "bytes",
+      "cache-control": "public, max-age=31536000, immutable",
+      ...corsHeaders(req),
+    },
+  });
+}
+
 export async function handleAudio(
   { req, params, ctx, remoteAddr }: RouteContext<AppContext>,
 ): Promise<Response> {
@@ -374,12 +453,19 @@ export async function handleAudio(
       return notFound("Unknown audio object");
     }
 
+    // HEAD carries no range semantics (RFC 9110 §14.2: GET is the only method range handling
+    // is defined for), so a `Range` on HEAD is ignored and the FULL size is reported — which is
+    // exactly what a podcast client's pre-download probe needs.
+    const headEtag = httpEtag(info.etag);
+    if (headEtag && ifNoneMatchHits(req.headers.get("if-none-match"), headEtag)) {
+      return notModified(req, headEtag);
+    }
     return headResponse(info.size, {
       "content-type": info.contentType,
       "accept-ranges": "bytes",
       "cache-control": "public, max-age=31536000, immutable",
       ...corsHeaders(req),
-      ...(info.etag ? { etag: info.etag } : {}),
+      ...(headEtag ? { etag: headEtag } : {}),
     });
   }
 
@@ -436,24 +522,47 @@ export async function handleAudio(
     }
   }
 
-  // GET: skip head() calls entirely to avoid extra store round trips (audio-feed-1rx).
-  const range = parseRangeHeader(req.headers.get("range"));
+  // GET: skip head() calls entirely to avoid extra store round trips (audio-feed-1rx) — UNLESS
+  // the request is conditional (`If-None-Match`, or `If-Range` alongside a `Range`), where the
+  // current entity-tag decides the response BEFORE any bytes are read (Wave M3 hardening).
+  let range = parseRangeHeader(req.headers.get("range"));
+  const ifNoneMatch = req.headers.get("if-none-match");
+  const ifRange = req.headers.get("if-range");
+  let candidates = candidateKeys;
+  if (ifNoneMatch || (range && ifRange !== null)) {
+    let probed: { key: string; etag?: string } | null = null;
+    for (const key of candidateKeys) {
+      const info = await ctx.stores.blobs.head(key);
+      if (info) {
+        probed = { key, etag: httpEtag(info.etag) };
+        break;
+      }
+    }
+    if (!probed) {
+      console.warn(
+        `[audio-feed] audio GET 404: key "${redactAudioKey(rawKey)}" not found in storage`,
+      );
+      return notFound("Unknown audio object");
+    }
+    if (probed.etag && ifNoneMatchHits(ifNoneMatch, probed.etag)) {
+      return notModified(req, probed.etag);
+    }
+    if (range && !ifRangeAllowsPartial(ifRange, probed.etag)) {
+      // The client's copy is stale (or unprovable): send the whole current object, not a slice.
+      range = undefined;
+    }
+    candidates = [probed.key];
+  }
 
   let resolvedKey: string | null = null;
   let object = null;
 
-  for (const key of candidateKeys) {
+  for (const key of candidates) {
     try {
       object = await ctx.stores.blobs.get(key, range ? { range } : undefined);
     } catch (error) {
       if (error instanceof RangeNotSatisfiableError) {
-        return new Response(null, {
-          status: 416,
-          headers: {
-            "content-range": `bytes */${error.size}`,
-            "accept-ranges": "bytes",
-          },
-        });
+        return rangeNotSatisfiable(req, error.size);
       }
       throw error;
     }
@@ -479,7 +588,8 @@ export async function handleAudio(
     // shared cache cannot re-serve the granted variant (audio-feed-cf0hi).
     ...corsHeaders(req),
   });
-  if (object.etag) headers.set("etag", object.etag);
+  const etag = httpEtag(object.etag);
+  if (etag) headers.set("etag", etag);
 
   if (object.range) {
     const { start, end, total } = object.range;

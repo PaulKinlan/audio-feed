@@ -192,7 +192,9 @@ export class R2BlobStore implements BlobStore {
 
     let start: number;
     let end: number;
-    if (opts.range.start < 0) {
+    // `Object.is(-0)`: `bytes=-0` parses to a start of -0, which `< 0` does not see — and a
+    // zero-length suffix is unsatisfiable (RFC 9110 §14.1.1), not "the whole object".
+    if (opts.range.start < 0 || Object.is(opts.range.start, -0)) {
       const suffix = -opts.range.start;
       if (suffix === 0 || total === 0) throw new RangeNotSatisfiableError(total);
       start = Math.max(0, total - suffix);

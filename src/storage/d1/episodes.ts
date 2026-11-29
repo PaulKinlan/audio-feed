@@ -9,7 +9,8 @@ import {
   elapsedSince,
   expiredClaimEvent,
 } from "../episode_events.ts";
-import type { Episode } from "../../types.ts";
+import type { Episode, EpisodeEditPatch } from "../../types.ts";
+import { applyEpisodeEditPatch } from "../../types.ts";
 import {
   DEFAULT_CLAIM_LEASE_MS,
   isClaimExpired,
@@ -663,7 +664,11 @@ export function createD1EpisodesRepository(
       return wrote;
     },
 
-    async retryEpisode(userId: string, id: string): Promise<Episode | null> {
+    async retryEpisode(
+      userId: string,
+      id: string,
+      patch?: EpisodeEditPatch,
+    ): Promise<Episode | null> {
       const row = await core.db.prepare(
         `SELECT data, version FROM episodes WHERE user_id = ? AND id = ?`,
       ).bind(userId, id).first<EpisodeRow>();
@@ -678,7 +683,7 @@ export function createD1EpisodesRepository(
       if (!isFailed && !isStaleSynthesizing) return null;
 
       const queued: Episode = {
-        ...found,
+        ...applyEpisodeEditPatch(found, patch),
         status: "pending",
         attempts: undefined,
         refusals: undefined,
@@ -694,7 +699,11 @@ export function createD1EpisodesRepository(
       return (await casUpdateEpisode(core, queued, row.version)) ? queued : null;
     },
 
-    async requeueEpisode(userId: string, id: string): Promise<Episode | null> {
+    async requeueEpisode(
+      userId: string,
+      id: string,
+      patch?: EpisodeEditPatch,
+    ): Promise<Episode | null> {
       const row = await core.db.prepare(
         `SELECT data, version FROM episodes WHERE user_id = ? AND id = ?`,
       ).bind(userId, id).first<EpisodeRow>();
@@ -703,7 +712,7 @@ export function createD1EpisodesRepository(
       if (found.status !== "ready" || !isPublishable(found)) return null;
 
       const queued: Episode = {
-        ...found,
+        ...applyEpisodeEditPatch(found, patch),
         status: "pending",
         regenerating: true,
         attempts: undefined,

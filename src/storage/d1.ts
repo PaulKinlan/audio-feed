@@ -10,6 +10,7 @@ import type {
   Article,
   AuthChallenge,
   Episode,
+  EpisodeEditPatch,
   OutboxNotification,
   PasskeyCredential,
   PlaybackState,
@@ -246,11 +247,11 @@ export class D1MetadataStore implements MetadataStore {
   ): Promise<boolean> {
     return this.repositories.episodes.yieldEpisodeClaim(userId, episodeId, owner, update);
   }
-  retryEpisode(userId: string, id: string): Promise<Episode | null> {
-    return this.repositories.episodes.retryEpisode(userId, id);
+  retryEpisode(userId: string, id: string, patch?: EpisodeEditPatch): Promise<Episode | null> {
+    return this.repositories.episodes.retryEpisode(userId, id, patch);
   }
-  requeueEpisode(userId: string, id: string): Promise<Episode | null> {
-    return this.repositories.episodes.requeueEpisode(userId, id);
+  requeueEpisode(userId: string, id: string, patch?: EpisodeEditPatch): Promise<Episode | null> {
+    return this.repositories.episodes.requeueEpisode(userId, id, patch);
   }
   cancelRegeneration(userId: string, id: string): Promise<boolean> {
     return this.repositories.episodes.cancelRegeneration(userId, id);

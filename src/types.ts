@@ -335,6 +335,43 @@ export interface EpisodeChapter {
   title: string;
 }
 
+/** One turn of a subscriber-edited script. Direct mode uses the speaker `"Narrator"`. */
+export interface ScriptTurn {
+  speaker: string;
+  text: string;
+}
+
+/** A subscriber-edited script, persisted on the episode (Wave M3). */
+export interface EditedScript {
+  turns: ScriptTurn[];
+  /** ISO timestamp of the save. */
+  editedAt: string;
+}
+
+/**
+ * The fields a subscriber's script edit may change, applied INSIDE the store's atomic
+ * requeue/retry transition so the edit and the re-queue can never be observed apart.
+ * `null` clears a field back to its inherited value.
+ */
+export interface EpisodeEditPatch {
+  editedScript?: EditedScript | null;
+  narrationStyle?: NarrationStyleId | null;
+  voice?: string | null;
+}
+
+/** Apply an `EpisodeEditPatch` to an episode record (pure; `null` removes the field). */
+export function applyEpisodeEditPatch<E extends Episode>(episode: E, patch?: EpisodeEditPatch): E {
+  if (!patch) return episode;
+  const next: E = { ...episode };
+  for (const key of ["editedScript", "narrationStyle", "voice"] as const) {
+    if (!(key in patch)) continue;
+    const value = patch[key];
+    if (value === null || value === undefined) delete next[key];
+    else (next as Record<string, unknown>)[key] = value;
+  }
+  return next;
+}
+
 export interface Episode {
   id: string;
   userId: string;
@@ -442,6 +479,22 @@ export interface Episode {
    * with the exact same turn text, matching segment hashes for audio reuse.
    */
   scriptTurns?: Array<{ speaker: string; text: string }>;
+  /**
+   * Subscriber-edited script (Wave M3 Pre-TTS Script Inspection / Edit & Re-Synthesize).
+   *
+   * Unlike `scriptTurns` — a worker checkpoint that every requeue, retry and completion clears —
+   * this is the subscriber's own text and survives them all until the subscriber resets it. When
+   * present, synthesis narrates EXACTLY these turns: deepdive uses them as the dialogue (speaker
+   * names must be the configured pair), and direct mode reads the joined `text` without the
+   * generated intro or the brief/walkthrough LLM rewrite. Validated by
+   * `src/compose/episode_script.ts` (`validateScriptEdit`).
+   */
+  editedScript?: EditedScript;
+  /**
+   * Per-episode narrator voice override for direct mode (Wave M3), validated against
+   * `GEMINI_TTS_VOICES`. Takes precedence over the source, user and deployment voices.
+   */
+  voice?: string;
   /** Cached R2 blob key for this episode's raster cover art (`art/<userId>/episode/<episodeId>.png`). */
   artworkKey?: string;
   /** Chapter markers aligned to synthesized segment boundaries (Podcasting 2.0 JSON Chapters). */

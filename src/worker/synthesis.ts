@@ -64,10 +64,12 @@ import {
 import type { DecodedAudioResult, DialogueSpeaker, NarrationInput } from "../tts/gemini.ts";
 import {
   isNarrationStyleId,
+  NARRATION_STYLES,
   type NarrationStyleId,
   prepareNarrationForStyle,
   type StyleLlmDeps,
 } from "../tts/styles.ts";
+import { editedScriptBody, editedTurns } from "../compose/episode_script.ts";
 import { extractArticleHeadings } from "../synthesis/chapters.ts";
 import type { AppContext } from "../app.ts";
 import { PROMPT_VERSION } from "../tts/prompt_version.ts";
@@ -1076,7 +1078,8 @@ export function createGeminiSynthesizer(
       ];
       // Research and write the script first (audio-feed-yaz5).
       // Check if script turns were already saved in a previous attempt (audio-feed-siv1)
-      let turns = episode.scriptTurns;
+      // Wave M3: a subscriber-edited script is narrated verbatim and never re-generated.
+      let turns = editedTurns(episode) ?? episode.scriptTurns;
       if (turns && turns.length > 0) {
         getTotalTurns = () => turns!.length;
       }
@@ -1277,9 +1280,11 @@ export function createGeminiSynthesizer(
 
     // Only read the user record when nothing above it decided, so the common case
     // (a source with an explicit valid voice) costs no extra store read.
-    const sourceVoice = resolveSourceNarratorVoice(source);
+    // Wave M3: the episode's own voice override wins over every inherited voice.
+    const episodeVoice = normalizeNarratorVoice(episode.voice);
+    const sourceVoice = episodeVoice ?? resolveSourceNarratorVoice(source);
     const user = sourceVoice ? null : await ctx.stores.metadata.getUser(episode.userId);
-    const voice = resolveNarratorVoice({
+    const voice = episodeVoice ?? resolveNarratorVoice({
       source,
       user,
       defaultVoice: ctx.config.defaultVoice,
@@ -1308,7 +1313,16 @@ export function createGeminiSynthesizer(
       codeHandling,
       codeSummarizer: deps.codeSummarizer,
     };
-    if (narrationStyle === "brief" || narrationStyle === "walkthrough") {
+    const edited = editedTurns(episode);
+    if (edited) {
+      // Wave M3: narrate EXACTLY the subscriber's text — no generated intro, no LLM rewrite.
+      narrationInput = {
+        ...narrationInput,
+        body: editedScriptBody({ turns: edited }),
+        includeIntro: false,
+        style: NARRATION_STYLES[narrationStyle].ttsStyle,
+      };
+    } else if (narrationStyle === "brief" || narrationStyle === "walkthrough") {
       narrationInput = await prepareNarrationForStyle(
         {
           ...narrationInput,

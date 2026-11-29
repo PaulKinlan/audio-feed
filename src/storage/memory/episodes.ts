@@ -12,7 +12,8 @@ import {
   elapsedSince,
   expiredClaimEvent,
 } from "../episode_events.ts";
-import type { Episode } from "../../types.ts";
+import type { Episode, EpisodeEditPatch } from "../../types.ts";
+import { applyEpisodeEditPatch } from "../../types.ts";
 import type { ListPendingOptions, ListPendingResult } from "../mod.ts";
 import type { ListSynthesizingOptions, ListSynthesizingResult } from "../mod.ts";
 import type { EpisodePage, EpisodePageResult } from "../mod.ts";
@@ -552,7 +553,7 @@ export function createEpisodesRepository(
         )
         .then(() => true);
     },
-    retryEpisode(userId: string, id: string): Promise<Episode | null> {
+    retryEpisode(userId: string, id: string, patch?: EpisodeEditPatch): Promise<Episode | null> {
       const key = scoped(userId, id);
       const found = state.episodes.get(key);
       if (!found) return Promise.resolve(null);
@@ -563,7 +564,7 @@ export function createEpisodesRepository(
       );
       if (!isFailed && !isStaleSynthesizing) return Promise.resolve(null);
       const queued: Episode = {
-        ...structuredClone(found),
+        ...applyEpisodeEditPatch(structuredClone(found), patch),
         status: "pending",
         attempts: undefined,
         refusals: undefined,
@@ -581,13 +582,13 @@ export function createEpisodesRepository(
       writeEpisode(state, queued);
       return Promise.resolve(structuredClone(queued));
     },
-    requeueEpisode(userId: string, id: string): Promise<Episode | null> {
+    requeueEpisode(userId: string, id: string, patch?: EpisodeEditPatch): Promise<Episode | null> {
       const found = state.episodes.get(scoped(userId, id));
       if (!found || found.status !== "ready" || !isPublishable(found)) {
         return Promise.resolve(null);
       }
       const queued: Episode = {
-        ...structuredClone(found),
+        ...applyEpisodeEditPatch(structuredClone(found), patch),
         status: "pending",
         regenerating: true,
         attempts: undefined,

@@ -57,6 +57,12 @@ import {
   DEFAULT_BULK_FAILED_DELETE,
   DEFAULT_BULK_FAILED_RETRY,
 } from "../compose/account.ts";
+import {
+  buildScriptView,
+  isScriptEditable,
+  MAX_SCRIPT_BODY_BYTES,
+  validateScriptEdit,
+} from "../compose/episode_script.ts";
 import { screenErrorForLogging } from "../observability/error_screen.ts";
 import {
   articleUrl,
@@ -99,6 +105,10 @@ export interface AccountHandlers {
   regenerateEpisode: Handler<AppContext>;
   regenerateOutdated: Handler<AppContext>;
   bulkFailedEpisodes: Handler<AppContext>;
+  /** Wave M3: read an episode's script (`GET /api/account/episodes/:episodeId/script`). */
+  getEpisodeScript: Handler<AppContext>;
+  /** Wave M3: edit the script/style/voice and re-queue (`POST .../:episodeId/script`). */
+  updateEpisodeScript: Handler<AppContext>;
 }
 
 export interface AccountDeps {
@@ -920,6 +930,63 @@ export function createAccountHandlers(ctx: AppContext, deps: AccountDeps): Accou
         }
       }
       return reply({ ok: true, queued: queued ? 1 : 0 });
+    },
+
+    // Wave M3 — Pre-TTS script inspection. A same-site READ: session required, and the episode is
+    // looked up under the SESSION's user id, so another subscriber's episode id is a plain 404.
+    getEpisodeScript: async ({ req, params }) => {
+      const user = await sessionUser(store, req);
+      if (!user) return reply({ error: "Sign in first." }, 401);
+      if (!sameSiteRead(req, baseUrl(ctx, req))) {
+        return reply({ error: "Cross-origin request refused." }, 403);
+      }
+      const ep = await store.getEpisode(user.id, params.episodeId ?? "");
+      if (!ep) return reply({ error: "Unknown episode." }, 404);
+      const article = ep.mode === "direct" && !ep.editedScript && ep.articleId
+        ? await store.getArticle(user.id, ep.articleId).catch(() => null)
+        : null;
+      return reply({ ok: true, script: buildScriptView(ep, article) });
+    },
+
+    // Wave M3 — Edit & Re-Synthesize. TTS spend, so owner-only + approved-only + Origin wall, the
+    // same posture as regenerateEpisode. The edit is applied INSIDE the store's atomic
+    // requeue/retry transition (EpisodeEditPatch), then the existing workflow trigger runs.
+    updateEpisodeScript: async ({ req, params }) => {
+      const user = await signedIn(ctx, req);
+      if (user instanceof Response) return user;
+      if (!isSynthesisAuthorized(user)) {
+        return reply({ error: "Your account is not approved for audio." }, 403);
+      }
+      const episodeId = params.episodeId ?? "";
+      const ep = await store.getEpisode(user.id, episodeId);
+      if (!ep) return reply({ error: "Unknown episode." }, 404);
+      if (!isScriptEditable(ep)) {
+        return reply({
+          error: "This episode is already queued or synthesizing. Try again when it finishes.",
+        }, 409);
+      }
+      if (!(req.headers.get("content-type") ?? "").includes("application/json")) {
+        return reply({ error: "Send the script as application/json." }, 415);
+      }
+      const input = await readCappedJson(req, MAX_SCRIPT_BODY_BYTES);
+      const result = validateScriptEdit(input, ep);
+      if (!result.ok) return reply({ error: result.error }, 400);
+
+      const queued = ep.status === "failed"
+        ? await store.retryEpisode(user.id, episodeId, result.patch)
+        : await store.requeueEpisode(user.id, episodeId, result.patch);
+      if (!queued) {
+        // A concurrent transition won the compare-and-swap; nothing was written.
+        return reply({ error: "The episode changed while saving. Reload and try again." }, 409);
+      }
+      if (ctx.triggerSynthesis) {
+        try {
+          await ctx.triggerSynthesis(queued.id, user.id, { fresh: true });
+        } catch (err) {
+          console.warn(`[audio-feed] workflow script-edit trigger failed for episode ${queued.id}:`, err);
+        }
+      }
+      return reply({ ok: true, queued: 1, script: buildScriptView(queued, null) });
     },
 
     regenerateOutdated: async ({ req }) => {
