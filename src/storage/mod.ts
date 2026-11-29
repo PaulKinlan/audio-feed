@@ -19,6 +19,7 @@ import type {
   AudioMode,
   AuthChallenge,
   Episode,
+  EpisodeEditPatch,
   EpisodeStatus,
   OutboxNotification,
   PasskeyCredential,
@@ -527,7 +528,7 @@ export interface EpisodeRepository {
    * ready episode is requeueEpisode's job; a pending or synthesizing one is already
    * queued), no such episode, or a concurrent write won the race.
    */
-  retryEpisode(userId: string, id: string): Promise<Episode | null>;
+  retryEpisode(userId: string, id: string, patch?: EpisodeEditPatch): Promise<Episode | null>;
   /**
    * Queue a published (`ready`) episode for re-synthesis with the current prompts
    * (audio-feed-8oz), atomically. The episode goes back to `pending` with
@@ -536,8 +537,12 @@ export interface EpisodeRepository {
    *
    * Resolves the queued episode, or `null` when there is nothing to do: already
    * queued or synthesizing (so a repeat is idempotent), no audio, or no episode.
+   *
+   * `patch` (Wave M3 script editor) is applied inside the SAME compare-and-swap as the
+   * transition, so a subscriber's edited script/style/voice and the re-queue land together or
+   * not at all. `retryEpisode` accepts the same patch.
    */
-  requeueEpisode(userId: string, id: string): Promise<Episode | null>;
+  requeueEpisode(userId: string, id: string, patch?: EpisodeEditPatch): Promise<Episode | null>;
   /**
    * Abandon a queued or in-flight regeneration, restoring the episode to `ready` on
    * its old audio. A worker still holding the claim is then refused by
@@ -1134,22 +1139,32 @@ export function resolveRange(range: ByteRange | undefined, size: number) {
   return { start: requested, end, total: size };
 }
 
-/** Parse a single-range HTTP `Range` header. Multi-range is not supported. */
+/**
+ * Parse a single-range HTTP `Range` header. Multi-range is not supported.
+ *
+ * `undefined` means "ignore the header and send the whole object" (RFC 9110 §14.2): an unknown
+ * unit, a multi-range set, or a malformed value. The range unit is case-insensitive and optional
+ * whitespace around `=` and `-` is tolerated, because podcast clients are not uniform about it.
+ * Digits beyond `Number.MAX_SAFE_INTEGER` cannot be an offset into any real object, so they are
+ * clamped to it — which then resolves as unsatisfiable (416) for a start, or "to the end" for an
+ * end, instead of silently becoming an imprecise float.
+ */
 export function parseRangeHeader(header: string | null): ByteRange | undefined {
   if (!header) return undefined;
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  const match = /^bytes\s*=\s*(\d*)\s*-\s*(\d*)$/i.exec(header.trim());
   if (!match) return undefined;
   const [, rawStart, rawEnd] = match;
   if (rawStart === "" && rawEnd === "") return undefined;
+  const toOffset = (digits: string) => Math.min(Number(digits), Number.MAX_SAFE_INTEGER);
   if (rawStart === "") {
     // Suffix form: `bytes=-500` means the last 500 bytes. Resolved by the store,
     // which is the only thing that knows the size, so signal it with a negative
     // start the store normalizes.
-    return { start: -Number(rawEnd) };
+    return { start: -toOffset(rawEnd!) };
   }
   return rawEnd === ""
-    ? { start: Number(rawStart) }
-    : { start: Number(rawStart), end: Number(rawEnd) };
+    ? { start: toOffset(rawStart!) }
+    : { start: toOffset(rawStart!), end: toOffset(rawEnd!) };
 }
 
 export { detachUint8Array } from "./detach.ts";

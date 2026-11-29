@@ -21,6 +21,7 @@
  *   GET  /login, /account                     passkey sign-in, account    [8fc]
  *   POST /api/auth/*, /api/account/*          sessions and account API    [8fc]
  *   POST /api/account/regenerate, .../episodes/:episodeId/regenerate  own [ktn]
+ *   GET/POST /api/account/episodes/:episodeId/script  inspect/edit script  [M3]
  *   GET  /api/admin/users/:id/episodes        episodes + regenerate counts [8oz]
  *   POST /api/admin/users/:id/regenerate      regenerate a feed           [8oz]
  *   POST /api/admin/users/:id/episodes/:episodeId/regenerate  one episode [8oz]
@@ -433,6 +434,9 @@ export function createRouter(
   router.delete("/api/account/passkeys/:id", account("deletePasskey"));
   router.post("/api/account/episodes/:episodeId/regenerate", account("regenerateEpisode"));
   router.post("/api/account/episodes/:episodeId/retry", account("regenerateEpisode"));
+  // Wave M3: Pre-TTS script inspection / edit & re-synthesize (session + Origin + approval).
+  router.get("/api/account/episodes/:episodeId/script", account("getEpisodeScript"));
+  router.post("/api/account/episodes/:episodeId/script", account("updateEpisodeScript"));
   router.post("/api/account/episodes/bulk-failed", account("bulkFailedEpisodes"));
   router.post("/api/account/regenerate", account("regenerateOutdated"));
   router.get("/api/account/briefing", handlers.briefing?.get ?? handleGetBriefing);

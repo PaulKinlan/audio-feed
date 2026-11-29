@@ -189,6 +189,25 @@ const CSS = `
   .briefing-eligibility { margin: 0 0 0.85rem; min-block-size: 1.4em; }
   .badge[data-schedule="daily"], .badge[data-schedule="weekly"] { color: var(--ok); }
   .badge[data-schedule="off"] { color: var(--muted); }
+  /* Wave M3: Pre-TTS script inspection / edit & re-synthesize. Builds on the shared confirm-dialog
+     tokens so the editor matches every other modal on the page. */
+  .ep-actions-row { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  dialog.script-dialog { max-inline-size: min(46rem, calc(100vw - 2rem)); inline-size: 100%; }
+  dialog.script-dialog .confirm-form { max-block-size: calc(100dvh - 4rem); }
+  .script-presets { display: grid; gap: 0.75rem; }
+  .script-presets[hidden] { display: none; }
+  @media (min-width: 34rem) { .script-presets { grid-template-columns: 1fr 1fr; } }
+  .script-turns { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; overflow-y: auto; max-block-size: 55dvh; overscroll-behavior: contain; }
+  .script-turn { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem 0.5rem; align-items: start; padding: 0.6rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+  .script-turn .script-speaker { grid-column: 1 / -1; justify-self: start; min-inline-size: 8rem; }
+  .script-turn .script-text { inline-size: 100%; min-block-size: 4.5rem; resize: vertical; field-sizing: content; max-block-size: 18rem; font: inherit; line-height: 1.5; padding: 0.5rem 0.6rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+  .script-turn .script-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  dialog.script-dialog [hidden] { display: none; }
+  dialog.script-dialog .feedback:empty { display: none; }
+  .script-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+  .script-count { font-size: 0.82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .script-count[data-over="1"] { color: var(--danger); font-weight: 600; }
+  .script-loading { margin: 0; color: var(--muted); }
 `;
 
 function when(iso: string | undefined): string {
@@ -215,6 +234,35 @@ const BRIEFING_MAX_ARTICLE_PRESETS = [4, 6, 8, 10, 12] as const;
 function effectiveSourceNarrationStyle(source: Source): NarrationStyleId {
   return isNarrationStyleId(source.narrationStyle) ? source.narrationStyle : "standard";
 }
+
+/**
+ * Wave M3: the pre-TTS script editor. Static markup only — every script byte is put into it by
+ * the page script through `.value` / `textContent`, never through HTML, and no element carries an
+ * inline style (the page's CSP has a nonce for style-src and no 'unsafe-inline').
+ */
+export const SCRIPT_DIALOG_HTML = `
+<dialog id="scriptDialog" class="confirm-dialog script-dialog" aria-labelledby="scriptDialogTitle" aria-describedby="scriptDialogHint">
+  <form method="dialog" class="confirm-form" id="scriptForm" novalidate>
+    <h3 id="scriptDialogTitle" class="confirm-title">Episode script</h3>
+    <p id="scriptDialogHint" class="confirm-message"></p>
+    <p class="script-loading" id="scriptLoading">Loading script…</p>
+    <div class="script-presets" id="scriptPresets" hidden>
+      <div class="field"><label for="scriptStyle">Narration style</label><select id="scriptStyle"></select></div>
+      <div class="field"><label for="scriptVoice">Narrator voice</label><select id="scriptVoice"></select></div>
+    </div>
+    <ol class="script-turns" id="scriptTurns" aria-label="Script turns"></ol>
+    <div class="script-tools">
+      <button type="button" class="btn quiet small" id="scriptAddTurn">Add turn</button>
+      <span class="script-count" id="scriptCount" aria-live="polite"></span>
+    </div>
+    <p class="feedback" id="scriptFeedback" role="status" aria-live="polite"></p>
+    <div class="confirm-actions">
+      <button type="button" class="btn quiet" id="scriptReset" hidden>Reset to generated</button>
+      <button type="submit" value="cancel" class="btn quiet" id="scriptCancel">Cancel</button>
+      <button type="button" class="btn" id="scriptSave">Save &amp; re-synthesize</button>
+    </div>
+  </form>
+</dialog>`;
 
 function renderNarrationStyleOptions(selected: NarrationStyleId = "standard"): string {
   return NARRATION_STYLE_IDS.map((id) =>
@@ -397,6 +445,12 @@ export function renderAccountPage(d: AccountPageData): string {
   const episodeSourceOptions = episodeSources
     .map((s) => `<option value="${esc(s)}">${esc(s)}</option>`)
     .join("");
+  // Wave M3: "Script" opens the pre-TTS script editor (#scriptDialog). Rendered only where a save
+  // could re-queue (ready and not regenerating, or failed) and only for approved accounts.
+  const scriptButton = (e: Episode) =>
+    `<button class="btn quiet small" type="button" data-edit-script="${esc(e.id)}" data-title="${
+      esc(e.title)
+    }" data-tooltip="Inspect or edit the script for ${esc(e.title)}">Script</button>`;
   const episodeItems = d.episodes.map((e) => {
     const audioUrl = e.status === "ready" && e.audioKey
       ? `/audio/${e.audioKey.replace(/^\/+/, "")}`
@@ -441,12 +495,14 @@ ${
           esc(e.id)
         }" data-title="${esc(e.title)}" data-tooltip="Regenerate ${
           esc(e.title)
-        }">Regenerate</button></div>`
+        }">Regenerate</button>${scriptButton(e)}</div>`
         : approved && (e.status === "failed" || isStaleSynthesizing)
         ? `
       <div class="actions"><button class="btn quiet small" type="button" data-retry-episode="${
           esc(e.id)
-        }" data-title="${esc(e.title)}" data-tooltip="Retry ${esc(e.title)}">Retry</button></div>`
+        }" data-title="${esc(e.title)}" data-tooltip="Retry ${esc(e.title)}">Retry</button>${
+          e.status === "failed" ? scriptButton(e) : ""
+        }</div>`
         : ""
     }</div></div>
     </li>`;
@@ -766,6 +822,7 @@ ${
       : ""
   }
     <p class="feedback" id="regenFeedback" role="status" aria-live="polite"></p>
+    ${approved ? SCRIPT_DIALOG_HTML : ""}
   </section>
   </div>
 
@@ -2151,25 +2208,31 @@ ${CONFIRM_DIALOG_CLIENT}
     // Update the action button only when the row crosses into a terminal or retryable state,
     // so we never clobber an in-flight button or steal focus while the user scrolls.
     if (prevStatus !== freshStatus || prevRegen !== freshRegen) {
-      const freshBtn = freshLi.querySelector(".actions button");
+      // Every action button the fresh row carries (Regenerate/Retry and, Wave M3, Script),
+      // cloned attribute-by-attribute so nothing is parsed as HTML.
+      const freshBtns = [...freshLi.querySelectorAll(".actions button")];
       const actions = body.querySelector(".actions");
       const hadFocus = actions && actions.contains(document.activeElement);
-      if (freshBtn) {
+      if (freshBtns.length > 0) {
         const nextActions = actions || document.createElement("div");
         nextActions.className = "actions";
-        const newBtn = document.createElement("button");
-        newBtn.type = "button";
-        newBtn.className = freshBtn.className;
-        newBtn.textContent = freshBtn.textContent;
-        for (const attr of freshBtn.attributes) {
-          if (attr.name.startsWith("data-")) {
-            newBtn.setAttribute(attr.name, attr.value);
+        const clones = freshBtns.map((freshBtn) => {
+          const newBtn = document.createElement("button");
+          newBtn.type = "button";
+          newBtn.className = freshBtn.className;
+          newBtn.textContent = freshBtn.textContent;
+          for (const attr of freshBtn.attributes) {
+            if (attr.name.startsWith("data-")) {
+              newBtn.setAttribute(attr.name, attr.value);
+            }
           }
-        }
-        nextActions.replaceChildren(newBtn);
+          return newBtn;
+        });
+        nextActions.replaceChildren(...clones);
         if (!actions) body.appendChild(nextActions);
-        if (hadFocus) newBtn.focus();
+        if (hadFocus && clones[0]) clones[0].focus();
       } else if (actions && (freshStatus === "pending" || freshStatus === "synthesizing")) {
+        for (const scriptBtn of actions.querySelectorAll("[data-edit-script]")) scriptBtn.remove();
         const existingBtn = actions.querySelector("button");
         if (existingBtn) {
           existingBtn.setAttribute("aria-disabled", "true");
@@ -2249,6 +2312,13 @@ ${CONFIRM_DIALOG_CLIENT}
       const target = event.target;
       if (!(target instanceof Element)) return;
 
+      const scriptBtn = target.closest("[data-edit-script]");
+      if (scriptBtn instanceof HTMLButtonElement) {
+        if (scriptBtn.getAttribute("aria-disabled") === "true" || scriptBtn.disabled) return;
+        void openScriptEditor(scriptBtn);
+        return;
+      }
+
       const regenBtn = target.closest("[data-regenerate-episode]");
       if (regenBtn instanceof HTMLButtonElement) {
         if (regenBtn.getAttribute("aria-disabled") === "true" || regenBtn.disabled) return;
@@ -2326,6 +2396,238 @@ ${CONFIRM_DIALOG_CLIENT}
           say($("regenFeedback"), "error", errMsg);
         }
       }
+    });
+  }
+
+  // Wave M3 — Pre-TTS script inspection / edit & re-synthesize. Every script byte reaches the DOM
+  // through .value / textContent on elements built with createElement: no HTML parsing, so an
+  // article or an edit containing markup is displayed as text and never executed.
+  const scriptDialog = $("scriptDialog");
+  const scriptTurnsList = $("scriptTurns");
+  const scriptStyle = $("scriptStyle");
+  const scriptVoice = $("scriptVoice");
+  const scriptPresets = $("scriptPresets");
+  const scriptFeedback = $("scriptFeedback");
+  const scriptCount = $("scriptCount");
+  const scriptSave = $("scriptSave");
+  const scriptReset = $("scriptReset");
+  const scriptAddTurn = $("scriptAddTurn");
+  const scriptLoading = $("scriptLoading");
+  const scriptHint = $("scriptDialogHint");
+  const STYLE_LABELS = { standard: "Full Narration", brief: "3-Min Brief", walkthrough: "Technical Walkthrough" };
+  const SCRIPT_SOURCE_HINTS = {
+    edited: "You edited this script. Saving narrates exactly this text again.",
+    generated: "This is the script the episode was narrated from. Edit any turn, then save to re-synthesize.",
+    article: "Read-aloud episodes narrate the article. Edit the text below to control exactly what is read.",
+    none: "No script is stored for this episode yet. Write one below to narrate it.",
+  };
+  const scriptEncoder = new TextEncoder();
+  let scriptState = null;
+
+  function scriptOption(value, label) {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = label;
+    return opt;
+  }
+
+  function scriptTurnItem(view, turn) {
+    const li = document.createElement("li");
+    li.className = "script-turn";
+    const index = scriptTurnsList.children.length + 1;
+    if (view.mode === "deepdive") {
+      const sel = document.createElement("select");
+      sel.className = "script-speaker";
+      sel.setAttribute("aria-label", "Speaker for turn " + index);
+      for (const name of view.speakers) sel.appendChild(scriptOption(name, name));
+      sel.value = view.speakers.includes(turn.speaker) ? turn.speaker : view.speakers[0];
+      li.appendChild(sel);
+    }
+    const ta = document.createElement("textarea");
+    ta.className = "script-text";
+    ta.rows = 3;
+    ta.maxLength = view.limits.maxTurnChars;
+    ta.spellcheck = true;
+    ta.setAttribute("aria-label", (view.mode === "deepdive" ? "Line" : "Paragraph") + " " + index);
+    ta.value = turn.text;
+    li.appendChild(ta);
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "btn quiet small";
+    rm.dataset.removeTurn = "1";
+    rm.textContent = "Remove";
+    rm.setAttribute("aria-label", "Remove turn " + index);
+    li.appendChild(rm);
+    return li;
+  }
+
+  function collectScriptTurns() {
+    const turns = [];
+    for (const li of scriptTurnsList.querySelectorAll(".script-turn")) {
+      const ta = li.querySelector(".script-text");
+      const sel = li.querySelector(".script-speaker");
+      const text = ta instanceof HTMLTextAreaElement ? ta.value.trim() : "";
+      if (!text) continue;
+      turns.push({
+        speaker: sel instanceof HTMLSelectElement ? sel.value : scriptState.view.speakers[0],
+        text,
+      });
+    }
+    return turns;
+  }
+
+  function updateScriptCount() {
+    if (!scriptState || !scriptCount) return;
+    const turns = collectScriptTurns();
+    const bytes = turns.reduce((n, t) => n + scriptEncoder.encode(t.text).length, 0);
+    const limits = scriptState.view.limits;
+    const over = turns.length > limits.maxTurns || bytes > limits.maxTotalBytes;
+    scriptCount.dataset.over = over ? "1" : "0";
+    scriptCount.textContent = turns.length + " turn" + (turns.length === 1 ? "" : "s") + " · " +
+      Math.ceil(bytes / 1024) + " / " + Math.floor(limits.maxTotalBytes / 1024) + " KB";
+  }
+
+  function scriptSnapshot(turns) {
+    return JSON.stringify(turns.map((t) => [t.speaker, t.text]));
+  }
+
+  async function openScriptEditor(btn) {
+    if (!(scriptDialog instanceof HTMLDialogElement) || !scriptTurnsList) return;
+    const episodeId = btn.dataset.editScript || "";
+    const li = btn.closest("li[data-episode-id]");
+    scriptState = null;
+    scriptTurnsList.replaceChildren();
+    if (scriptPresets) scriptPresets.hidden = true;
+    if (scriptReset) scriptReset.hidden = true;
+    if (scriptSave) scriptSave.disabled = true;
+    if (scriptLoading) scriptLoading.hidden = false;
+    if (scriptHint) scriptHint.textContent = btn.dataset.title || "";
+    if (scriptCount) scriptCount.textContent = "";
+    say(scriptFeedback, "ok", "");
+    if (!scriptDialog.open) scriptDialog.showModal();
+    try {
+      const res = await send("GET", "/api/account/episodes/" + encodeURIComponent(episodeId) + "/script");
+      const view = res && res.script;
+      if (!view || !Array.isArray(view.turns)) throw new Error("The script could not be loaded.");
+      scriptState = { episodeId, view, li, original: scriptSnapshot(view.turns) };
+      if (scriptHint) {
+        scriptHint.textContent = (view.title ? view.title + " — " : "") +
+          (SCRIPT_SOURCE_HINTS[view.source] || SCRIPT_SOURCE_HINTS.none);
+      }
+      for (const turn of view.turns) scriptTurnsList.appendChild(scriptTurnItem(view, turn));
+      if (view.turns.length === 0) {
+        scriptTurnsList.appendChild(scriptTurnItem(view, { speaker: view.speakers[0], text: "" }));
+      }
+      if (view.mode === "direct" && scriptPresets && scriptStyle instanceof HTMLSelectElement &&
+        scriptVoice instanceof HTMLSelectElement) {
+        scriptStyle.replaceChildren(scriptOption("", "Feed default"));
+        for (const id of view.narrationStyles) scriptStyle.appendChild(scriptOption(id, STYLE_LABELS[id] || id));
+        scriptStyle.value = view.narrationStyle || "";
+        scriptVoice.replaceChildren(scriptOption("", "Feed default"));
+        for (const v of view.voices) scriptVoice.appendChild(scriptOption(v, v));
+        scriptVoice.value = view.voice || "";
+        scriptPresets.hidden = false;
+      }
+      if (scriptReset) scriptReset.hidden = view.source !== "edited";
+      if (scriptSave) scriptSave.disabled = !view.editable;
+      if (!view.editable) say(scriptFeedback, "error", "This episode is queued or synthesizing; it can be edited when it finishes.");
+      else if (view.overLimit) say(scriptFeedback, "error", "This script is over the editor's limits — trim it before saving.");
+      updateScriptCount();
+    } catch (error) {
+      say(scriptFeedback, "error", String(error.message || error));
+    } finally {
+      if (scriptLoading) scriptLoading.hidden = true;
+    }
+  }
+
+  async function submitScript(payload, pendingLabel) {
+    if (!scriptState || !(scriptDialog instanceof HTMLDialogElement)) return;
+    const { episodeId, li } = scriptState;
+    if (scriptSave) scriptSave.disabled = true;
+    say(scriptFeedback, "ok", pendingLabel);
+    try {
+      const res = await send("POST", "/api/account/episodes/" + encodeURIComponent(episodeId) + "/script", payload);
+      scriptDialog.close("saved");
+      if (li) {
+        const wasFailed = li.dataset.episodeStatus === "failed";
+        if (wasFailed) setRowStatus(li, "pending", "");
+        else li.dataset.episodeRegenerating = "1";
+        for (const b of li.querySelectorAll(".actions button")) {
+          b.setAttribute("aria-disabled", "true");
+          if (!b.hasAttribute("data-edit-script")) b.textContent = "Queued";
+        }
+        setRowFeedback(li, "ok", res && res.queued ? "Script saved — re-synthesis queued." : "Script saved.");
+        if (wasFailed && retryFailed) {
+          setCounterButton(retryFailed, "Retry failed", Number(retryFailed.dataset.count) - 1);
+        }
+      }
+      say($("regenFeedback"), "ok", "Script saved — re-synthesis queued.");
+      scheduleEpisodePoll();
+    } catch (error) {
+      say(scriptFeedback, "error", String(error.message || error));
+      if (scriptSave) scriptSave.disabled = false;
+    }
+  }
+
+  if (scriptDialog && scriptTurnsList) {
+    scriptTurnsList.addEventListener("input", updateScriptCount);
+    scriptTurnsList.addEventListener("change", updateScriptCount);
+    scriptTurnsList.addEventListener("click", (event) => {
+      const t = event.target;
+      if (!(t instanceof Element)) return;
+      const rm = t.closest("[data-remove-turn]");
+      if (!rm) return;
+      const item = rm.closest(".script-turn");
+      if (item) item.remove();
+      updateScriptCount();
+    });
+    if (scriptAddTurn) {
+      scriptAddTurn.addEventListener("click", () => {
+        if (!scriptState) return;
+        const view = scriptState.view;
+        const last = collectScriptTurns().at(-1);
+        const nextSpeaker = view.mode === "deepdive" && last
+          ? (view.speakers.find((n) => n !== last.speaker) || view.speakers[0])
+          : view.speakers[0];
+        const item = scriptTurnItem(view, { speaker: nextSpeaker, text: "" });
+        scriptTurnsList.appendChild(item);
+        const ta = item.querySelector("textarea");
+        if (ta) ta.focus();
+        updateScriptCount();
+      });
+    }
+    if (scriptSave) {
+      scriptSave.addEventListener("click", () => {
+        if (!scriptState) return;
+        const view = scriptState.view;
+        const payload = {};
+        const turns = collectScriptTurns();
+        if (scriptSnapshot(turns) !== scriptState.original || view.source === "none") {
+          if (turns.length === 0) {
+            say(scriptFeedback, "error", "A script needs at least one turn.");
+            return;
+          }
+          payload.turns = turns;
+        }
+        if (view.mode === "direct" && scriptStyle instanceof HTMLSelectElement &&
+          scriptVoice instanceof HTMLSelectElement) {
+          if (scriptStyle.value !== (view.narrationStyle || "")) payload.narrationStyle = scriptStyle.value || null;
+          if (scriptVoice.value !== (view.voice || "")) payload.voice = scriptVoice.value || null;
+        }
+        if (Object.keys(payload).length === 0) {
+          say(scriptFeedback, "error", "Nothing changed. Use Regenerate to narrate it again as it is.");
+          return;
+        }
+        void submitScript(payload, "Saving…");
+      });
+    }
+    if (scriptReset) {
+      scriptReset.addEventListener("click", () => {
+        void submitScript({ turns: null }, "Restoring the generated script…");
+      });
+    }
+    scriptDialog.addEventListener("close", () => {
+      scriptState = null;
     });
   }
 

@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **Pre-TTS script inspection / edit & re-synthesize (Wave M3)**: a "Script" button on ready and failed
+  episodes in `/account` opens a native `<dialog>` editor (`SCRIPT_DIALOG_HTML`) showing the script the
+  episode is narrated from — deepdive dialogue turns (Alex/Sam), or the article paragraphs (with the
+  generated intro) for read-aloud episodes — plus direct-mode narration style and narrator voice
+  presets. Saving calls the new `POST /api/account/episodes/:episodeId/script` (session + strict Origin
+  + approval + owner scoping, 409 while in flight, capped and validated by `validateScriptEdit` in
+  `src/compose/episode_script.ts`); the edit (`Episode.editedScript`, `Episode.voice`,
+  `narrationStyle`) is applied INSIDE the store's atomic `requeueEpisode`/`retryEpisode` CAS via the
+  new optional `EpisodeEditPatch`, then the existing `triggerSynthesis` workflow runs. The
+  `EpisodeSynthesisWorkflow` (and the legacy synthesizer) narrate an edited script verbatim — no
+  generated intro, no brief/walkthrough LLM rewrite, no script regeneration — honour the per-episode
+  voice, and keep the edit as the transcript. `GET .../script` is the read side (`sameSiteRead`).
+  All script text reaches the DOM through `.value`/`textContent`. Route census 86 -> 88.
+- **Byte-range hardening on `/audio/:key+` (Wave M3)**: R2's binding etag is unquoted and reached the
+  `ETag` header verbatim, so clients echoing it in `If-Range` never matched and resumed downloads
+  restarted from byte 0 — ETags are now quoted (`httpEtag`). `If-Range` is honoured (strong match ->
+  206, stale tag or date -> 200 whole object), `If-None-Match` answers 304 without opening the
+  object, `bytes=-0` is a 416 on the R2 store (it was served as the whole file), 416s carry
+  `cache-control: no-store` and the CORS grant, the range unit is case-insensitive with optional
+  whitespace, and absurd offsets clamp to `MAX_SAFE_INTEGER`. Pinned end to end through the real
+  `R2BlobStore` in `tests/audio_range_test.ts` (206 / 416 / HEAD / conditional).
+
 - **Longer papers narrate: PDF citation blocks are stripped before narration, and the segment ceiling
   is 64 segments / 192,000 bytes (audio-feed-cco6g)**: two changes that move together. First,
   `extractPdfArticle` (src/ingest/url.ts) now cuts a trailing citations section before the text is

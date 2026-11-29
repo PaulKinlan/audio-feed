@@ -9,7 +9,7 @@ exhaustive analysis.
 
 The route table lives in exactly one file (`src/app.ts`, "Application wiring — the single place
 routes are mounted"), and every entry point is one `router.<method>(...)` registration there. Routes
-are mounted from that single registration path and nowhere else: `createRouter` registers all 86
+are mounted from that single registration path and nowhere else: `createRouter` registers all 88
 itself, and no callback, hook or extra-registration seam exists through which a caller could mount a
 route this census does not see — the census is the whole population, not a sample of it.
 The count is mechanical, re-derivable with:
@@ -17,16 +17,16 @@ The count is mechanical, re-derivable with:
     grep -nE 'router\.(get|post|delete|put|patch|add)\(' src/app.ts
 
 Run from the repository root, on the revision this section was last re-derived at (`2026-11-28`),
-that command yields **86 registrations** (43 GET, 39 POST, 3 DELETE, 1 `add`): 85
+that command yields **88 registrations** (44 GET, 40 POST, 3 DELETE, 1 `add`): 87
 literal patterns plus the constant `ADMIN_OBSERVABILITY_ROUTE` (= `/admin/observability`, the
 exported constant in `src/app.ts`). The `router.add("OPTIONS", "/api/reports/csp", …)` registration
-shares the POST handler, so there are **85 distinct handler endpoints**, of which one (`GET
+shares the POST handler, so there are **87 distinct handler endpoints**, of which one (`GET
 /__test/throw`, the `AUDIO_FEED_TEST_THROW` trap door inside `createRouter`) exists only when an
 operator sets `AUDIO_FEED_TEST_THROW=1` and is not part of a
-production attack surface — leaving **84 distinct production handler endpoints** (carried by 85
-registrations, because the OPTIONS alias is one of the 85).
+production attack surface — leaving **86 distinct production handler endpoints** (carried by 87
+registrations, because the OPTIONS alias is one of the 87).
 
-**85 production registrations; all 85 covered by one of the eight boundary sections below**; the three
+**87 production registrations; all 87 covered by one of the eight boundary sections below**; the three
 pre-existing decision sections (CSP reports, `/health`, offline cache) are cited from inside them.
 Unmitigated boundaries are labelled as such — none are softened or omitted. A citation should be
 re-derivable by a command; line ranges are the last resort and must say so. Concretely, every
@@ -42,7 +42,7 @@ waiting to rot. (audio-feed-0c5uc swept this file to that rule.)
 | 1 | Public capability URLs | 12 | `/feed/:token/master.xml`, `/feed/:token/art/:target`, `/feed/:token/chapters/:episodeId`, `/feed/:token/transcript/:episodeId`, `/feed/:token/:sourceId/:mode.xml`, `/listen/:token`, `/listen/:token/status`, `GET/POST /listen/:token/state`, `/listen/:token/episodes/:episodeId/article`, `POST /listen/:token/episodes/:episodeId/retry`, `/audio/:key+` |
 | 2 | Feed-token APIs | 5 | `POST /api/ingest`, `POST /api/upload`, `GET/POST /api/sources`, `GET /api/episodes` |
 | 3 | Anonymous browser writes | 7 | `POST /api/auth/login/options`, `POST /api/auth/register/options`, `POST /api/request-access`, `POST /api/cwv`, `POST /api/reports/csp` (+ its OPTIONS alias), `GET /share` |
-| 4 | Session APIs and pages | 23 | `POST /api/auth/logout`, the 16 `/api/account/*` routes, `POST /api/auth/login/verify`, `POST /api/auth/register/verify`, `GET /account`, `GET /login`, `GET /add`, `GET /listen` (bare path) |
+| 4 | Session APIs and pages | 25 | `POST /api/auth/logout`, the 18 `/api/account/*` routes, `POST /api/auth/login/verify`, `POST /api/auth/register/verify`, `GET /account`, `GET /login`, `GET /add`, `GET /listen` (bare path) |
 | 5 | Admin surface | 28 | `GET /admin`, `GET /admin/subscribers`, `GET /admin/subscribers/:id`, `GET /admin/observability`, `GET /admin/observability/issues`, `GET /admin/observability/telemetry`, the 19 `/api/admin/*` routes, `POST /api/auth/bootstrap`, `GET /api/observability/errors`, `GET /api/observability/summary` |
 | 6 | Ingest fetch (SSRF) | — | the server-side fetch half of boundary 2, plus scheduled feed polling and `POST /api/sources` discovery |
 | 7 | Static, well-known, public pages | 10 | `/`, `/sw.js`, `/manifest.json`, `/robots.txt`, `/icon.svg`, `/icon.png`, `/assets/:name`, `/.well-known/webauthn`, `/health`, `/assets/voices/:voice` |
@@ -61,16 +61,16 @@ routes, listed separately because the attacker's position there is different, an
 of the sum — a route is counted once, under the boundary that terminates it, never twice.
 
 The counted rows sum to the production population, and the sum is checkable rather than trusted:
-**12 + 5 + 7 + 23 + 28 + 10 = 85**, which is exactly what the census command above yields once the one
+**12 + 5 + 7 + 25 + 28 + 10 = 87**, which is exactly what the census command above yields once the one
 non-production registration is removed:
 
     grep -nE 'router\.(get|post|delete|put|patch|add)\(' src/app.ts | grep -v '__test/throw'
 
-That command is the figure beside this table — **85** (the census finds 86; `GET /__test/throw` is the
+That command is the figure beside this table — **87** (the census finds 88; `GET /__test/throw` is the
 `AUDIO_FEED_TEST_THROW` trap door), which is what the rows add up to. The unit is a *registration*,
 the thing the census counts: boundary 3's six route entries fill seven registrations because
 `router.add("OPTIONS", "/api/reports/csp", …)` is a registration the census counts, one that shares
-the CSP POST handler. Subtract that alias and the same 85 registrations are the **84 distinct
+the CSP POST handler. Subtract that alias and the same 87 registrations are the **86 distinct
 production handler endpoints** the paragraph above derives by its own route. The census those two
 figures are subtracted from, and its per-method split, are pinned by `tests/route_census_test.ts` —
 "audio-feed-q2cf5: the route census total matches src/app.ts", "audio-feed-q2cf5: the route census
@@ -305,7 +305,7 @@ does not depend on anyone's reading.
 
 ### Boundary 4 — Session APIs and pages
 
-- **Routes:** `POST /api/auth/logout`, the 16 `/api/account/*` routes, `POST /api/auth/login/verify`,
+- **Routes:** `POST /api/auth/logout`, the 18 `/api/account/*` routes, `POST /api/auth/login/verify`,
   `POST /api/auth/register/verify`, `GET /account`, `GET /login`, `GET /add`, and the bare `GET
   /listen` — each the registration line naming that pattern in `createRouter` (`src/app.ts`).
 - **Attacker controls:** a cross-site browser context (CSRF position); a stolen session cookie if
@@ -362,6 +362,24 @@ does not depend on anyone's reading.
     (`MAX_BULK_FAILED_RETRY` = 25, `MAX_BULK_FAILED_DELETE` = 200), and on `"delete"` re-verifies
     `status === "failed"` (never deleting `ready`, `pending`, `synthesizing`, or regenerating rows)
     while sweeping segment blobs via `sweepEpisodeSegments`.
+  - **Script inspection / edit & re-synthesize (Wave M3):** `GET /api/account/episodes/:episodeId/script`
+    (`getEpisodeScript` in `src/routes/account_api.ts`) is a pure read behind session auth +
+    `sameSiteRead`, returning `Cache-Control: no-store` JSON built by `buildScriptView`
+    (`src/compose/episode_script.ts`); the episode AND its article are read under the SESSION's
+    `user.id`, so another subscriber's episode id is a 404 with no existence oracle.
+    `POST /api/account/episodes/:episodeId/script` (`updateEpisodeScript`) is TTS spend, so it takes
+    the `regenerateEpisode` posture: signed-in session + strict `sameOrigin` CSRF +
+    `isSynthesisAuthorized`, owner-scoped lookup (404), `409` while the episode is pending or
+    synthesizing, `415` without `application/json`, a capped body (`MAX_SCRIPT_BODY_BYTES`), and
+    `validateScriptEdit` as the only path from body to `EpisodeEditPatch`: at most
+    `MAX_SCRIPT_TURNS` turns of `MAX_SCRIPT_TURN_CHARS` characters, `MAX_SCRIPT_TOTAL_BYTES` (=
+    `MAX_TTS_INPUT_BYTES * MAX_TTS_SEGMENTS`) of spoken text, control characters stripped, speakers
+    restricted to the pipeline's own names (`Alex`/`Sam`, or `Narrator`), `voice` against
+    `GEMINI_TTS_VOICES` and `narrationStyle` against `NARRATION_STYLE_IDS`. The patch is applied
+    INSIDE the store's compare-and-swap (`requeueEpisode`/`retryEpisode`), and re-synthesis is the
+    existing `triggerSynthesis` workflow path, so the daily episode budget and claim machinery bound it
+    exactly like a regenerate. The account page renders script text via `.value`/`textContent` only
+    (no `innerHTML`, no inline styles), pinned by `tests/episode_script_test.ts`.
   - **Per-feed defaults:** `POST /api/account/sources/:sourceId/preferences` (`updateSourcePreferences`
     in `src/routes/account_api.ts`) requires a signed-in session + strict `sameOrigin` CSRF, scopes
     source lookup strictly to `user.id` (404 for unknown or another subscriber's source), reads a

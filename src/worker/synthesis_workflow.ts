@@ -88,10 +88,12 @@ import { createGroundedScriptGenerator, type ScriptGenerator } from "./script.ts
 import {
   dailyEpisodeBudgetFor,
   globalDailyEpisodeBudgetFor,
+  normalizeNarratorVoice,
   resolveNarrationStyle,
   resolveNarratorVoice,
   resolveSourceNarratorVoice,
 } from "./synthesis.ts";
+import { editedScriptBody, editedTurns } from "../compose/episode_script.ts";
 
 export interface EpisodeSynthesisParams {
   episodeId: string;
@@ -525,7 +527,8 @@ export async function runEpisodeSynthesisWorkflow(
             { name: "Alex", role: "expert", voice: expert },
             { name: "Sam", role: "curious_foil", voice: foil },
           ];
-          let turns = ep.scriptTurns;
+          // Wave M3: a subscriber-edited script is narrated verbatim and is never re-generated.
+          let turns = editedTurns(ep) ?? ep.scriptTurns;
           if (!turns || turns.length === 0) {
             await metadata.touchEpisodeClaim(userId, episodeId, owner, {
               phase: "generating_script",
@@ -612,21 +615,38 @@ export async function runEpisodeSynthesisWorkflow(
           }));
         }
 
-        // Direct narration mode
-        const sourceVoice = resolveSourceNarratorVoice(source);
+        // Direct narration mode. Wave M3: the episode's own voice override wins over every
+        // inherited voice, and is the only one that skips the source/user reads entirely.
+        const episodeVoice = normalizeNarratorVoice(ep.voice);
+        const sourceVoice = episodeVoice ?? resolveSourceNarratorVoice(source);
         const user = sourceVoice ? null : await metadata.getUser(userId);
-        const voice = resolveNarratorVoice({
+        const voice = episodeVoice ?? resolveNarratorVoice({
           source,
           user,
           defaultVoice: config.defaultVoice,
         });
-        const headings = extractArticleHeadings(article.content, article.headings);
         const narrationStyle = resolveNarrationStyle(ep, source);
+        const edited = editedTurns(ep);
+        // An edited script has no article headings to align chapters to: it is the subscriber's
+        // text, so chapters come from the script's own paragraphs (none) rather than stale ones.
+        const headings = edited ? [] : extractArticleHeadings(article.content, article.headings);
 
         let prompt: string;
         let ttsStyle: string | undefined;
 
-        if (narrationStyle === "brief" || narrationStyle === "walkthrough") {
+        if (edited) {
+          // Wave M3: narrate EXACTLY the subscriber's text — no generated intro, no LLM rewrite.
+          // The chosen style still sets the delivery tone.
+          const body = editedScriptBody({ turns: edited });
+          const inputBytes = new TextEncoder().encode(body).length;
+          if (inputBytes > maxInputBytes) {
+            throw new NonRetryableError(
+              `edited script exceeds input limit (${inputBytes} > ${maxInputBytes} bytes)`,
+            );
+          }
+          prompt = formatNarrationPrompt({ title: article.title, body, voice, includeIntro: false });
+          ttsStyle = NARRATION_STYLES[narrationStyle].ttsStyle;
+        } else if (narrationStyle === "brief" || narrationStyle === "walkthrough") {
           const prepared = await prepareNarrationForStyle(
             {
               title: article.title,
@@ -998,8 +1018,12 @@ export async function runEpisodeSynthesisWorkflow(
       );
 
       // Preserve deepdive script turns as readable transcript for in-app Read Along.
-      const dialogueTranscript = ep.mode === "deepdive" && ep.scriptTurns?.length
-        ? ep.scriptTurns.map((t) => `${t.speaker}: ${t.text}`).join("\n\n")
+      // Wave M3: an edited script IS what was narrated, so it becomes the transcript in both modes.
+      const finalTurns = editedTurns(ep) ?? (ep.mode === "deepdive" ? ep.scriptTurns : undefined);
+      const dialogueTranscript = finalTurns?.length
+        ? (ep.mode === "deepdive"
+          ? finalTurns.map((t) => `${t.speaker}: ${t.text}`).join("\n\n")
+          : editedScriptBody({ turns: finalTurns }))
         : ep.transcript;
 
       const wrote = await metadata.completeEpisode(
