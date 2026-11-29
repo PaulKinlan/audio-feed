@@ -300,6 +300,15 @@ let readAlongAutoFollow = true;
 let readAlongProgrammaticScroll = false;
 /** @type {ReturnType<typeof setTimeout> | null} */
 let readAlongScrollGuardTimer = null;
+const supportsScrollEnd = typeof window !== "undefined" && "onscrollend" in window;
+
+function clearReadAlongScrollGuard() {
+  readAlongProgrammaticScroll = false;
+  if (readAlongScrollGuardTimer !== null) {
+    clearTimeout(readAlongScrollGuardTimer);
+    readAlongScrollGuardTimer = null;
+  }
+}
 /** @type {string} */
 let activeNpTab = "chapters";
 
@@ -2824,17 +2833,22 @@ function updateActiveCue(currentTime, forceScroll = false) {
       npReadBody.scrollTop + (elRect.top - containerRect.top) -
         (npReadBody.clientHeight - nextEl.offsetHeight) * 0.35,
     );
-    readAlongProgrammaticScroll = true;
-    if (readAlongScrollGuardTimer !== null) clearTimeout(readAlongScrollGuardTimer);
-    if (typeof npReadBody.scrollTo === "function") {
-      npReadBody.scrollTo({ top: targetTop, behavior: reduced ? "auto" : "smooth" });
-    } else {
-      npReadBody.scrollTop = targetTop;
+    if (Math.abs(npReadBody.scrollTop - targetTop) >= 1) {
+      readAlongProgrammaticScroll = true;
+      if (readAlongScrollGuardTimer !== null) clearTimeout(readAlongScrollGuardTimer);
+      if (typeof npReadBody.scrollTo === "function") {
+        npReadBody.scrollTo({ top: targetTop, behavior: reduced ? "auto" : "smooth" });
+      } else {
+        npReadBody.scrollTop = targetTop;
+      }
+      // TODO(baseline/scrollend): drop setTimeout fallback when scrollend reaches Baseline.
+      // Native `scrollend` clears the programmatic-scroll guard immediately when scrolling stops;
+      // the timer acts as a fallback on engines without scrollend (and a safety net when clamped).
+      const fallbackMs = supportsScrollEnd
+        ? (reduced ? 150 : 1200)
+        : (reduced ? 80 : 450);
+      readAlongScrollGuardTimer = setTimeout(clearReadAlongScrollGuard, fallbackMs);
     }
-    readAlongScrollGuardTimer = setTimeout(() => {
-      readAlongProgrammaticScroll = false;
-      readAlongScrollGuardTimer = null;
-    }, reduced ? 80 : 450);
   }
 }
 
@@ -3354,6 +3368,11 @@ if (npReadBody) {
   npReadBody.addEventListener("scroll", () => {
     if (!readAlongProgrammaticScroll && activeCues.length > 0 && readAlongAutoFollow) {
       setReadAlongAutoFollow(false);
+    }
+  }, { passive: true });
+  npReadBody.addEventListener("scrollend", () => {
+    if (readAlongProgrammaticScroll) {
+      clearReadAlongScrollGuard();
     }
   }, { passive: true });
 }
@@ -3895,22 +3914,29 @@ async function boot() {
 }
 
 // audio-feed-e21x: Native <dialog closedby="any"> light-dismiss fallback shim
-const shareDialogEl =
-  /** @type {HTMLDialogElement | null} */ (document.getElementById("shareDialog"));
-if (
-  shareDialogEl && typeof HTMLDialogElement !== "undefined" &&
-  !("closedBy" in HTMLDialogElement.prototype)
-) {
+/** @param {HTMLDialogElement | null} dialogEl */
+function attachLightDismissFallback(dialogEl) {
+  if (
+    !dialogEl || typeof HTMLDialogElement === "undefined" ||
+    "closedBy" in HTMLDialogElement.prototype
+  ) {
+    return;
+  }
   // TODO(baseline/dialog-closedby): remove this click shim; keep closedby="any" on the dialog.
-  shareDialogEl.addEventListener("click", (event) => {
-    if (event.target !== shareDialogEl) return;
-    const rect = shareDialogEl.getBoundingClientRect();
+  dialogEl.addEventListener("click", (event) => {
+    if (event.target !== dialogEl) return;
+    const rect = dialogEl.getBoundingClientRect();
     const isInside = rect.top <= event.clientY &&
       event.clientY <= rect.top + rect.height &&
       rect.left <= event.clientX &&
       event.clientX <= rect.left + rect.width;
-    if (!isInside) shareDialogEl.close("cancel");
+    if (!isInside) dialogEl.close("cancel");
   });
 }
+
+const shareDialogEl =
+  /** @type {HTMLDialogElement | null} */ (document.getElementById("shareDialog"));
+attachLightDismissFallback(shareDialogEl);
+attachLightDismissFallback(npDialog);
 
 void boot();
