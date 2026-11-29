@@ -127,6 +127,7 @@ declare namespace Temporal {
     hour: number;
     minute: number;
     second: number;
+    toPlainDate(): PlainDate;
   }
   interface Instant {
     toZonedDateTimeISO(tz: string): ZonedDateTime;

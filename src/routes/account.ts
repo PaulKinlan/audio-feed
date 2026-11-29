@@ -197,7 +197,11 @@ function when(iso: string | undefined): string {
   // TODO(baseline/temporal): drop fallback when Temporal reaches Baseline
   if (typeof Temporal !== "undefined") {
     try {
-      return Temporal.PlainDate.from(iso).toString();
+      // TC39 Temporal.PlainDate.from() rejects UTC 'Z' designators; parse UTC instants via ZonedDateTime.
+      const plain = /[zZ]$/.test(iso)
+        ? Temporal.Instant.from(iso).toZonedDateTimeISO("UTC").toPlainDate()
+        : Temporal.PlainDate.from(iso);
+      return plain.toString();
     } catch {
       // fallback
     }

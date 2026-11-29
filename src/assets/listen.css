@@ -1566,6 +1566,10 @@ dialog.np-sheet::backdrop {
   display: grid;
   gap: 0.35rem;
 }
+.np-chapter-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 44px;
+}
 .np-chapter-btn {
   width: 100%;
   display: grid;
@@ -1618,6 +1622,8 @@ dialog.np-sheet::backdrop {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface-2);
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 56px;
 }
 .np-queue-art {
   width: 40px;
@@ -1847,9 +1853,11 @@ body textarea {
   font-size: max(1rem, 1em); /* >=16px, and still follows the user's own font scaling. */
 }
 
-/* Printing: ensure all deferred episode rows are fully laid out and visible when printed. */
+/* Printing: ensure all deferred list rows are fully laid out and visible when printed. */
 @media print {
-  li.episode {
+  li.episode,
+  .np-queue-item,
+  .np-chapter-item {
     content-visibility: visible;
   }
 }
