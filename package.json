@@ -29,14 +29,14 @@
     "aws4fetch": "^1.0.20",
     "ipaddr.js": "2.5.0",
     "linkedom": "0.18.15",
-    "unpdf": "^2.2.3"
+    "unpdf": "^3.0.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261129.1",
-    "@types/node": "^22.15.0",
+    "@cloudflare/workers-types": "^5.20261205.1",
+    "@types/node": "^26.6.11",
     "tsx": "^4.19.4",
-    "typescript": "^5.8.3",
-    "vitest": "^4.1.12",
-    "wrangler": "^4.169.1"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.1"
   }
 }
